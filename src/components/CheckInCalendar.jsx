@@ -1,5 +1,9 @@
 import { useState } from 'react'
-import { isWeekend, formatMinutes, calcDailyPages } from './DailyGoal'
+import {
+  isWeekend, formatMinutes, minutesPerPage,
+  buildTodayReadMap, getStartOfDayBooks, startOfDayRemaining,
+  calcDailyTarget,
+} from '../lib/readingCalc'
 
 export default function CheckInCalendar({ data, checkIns = [], books = [], daysLeft, settings }) {
   const [selectedDate, setSelectedDate] = useState(null)
@@ -10,10 +14,7 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
   // Build today's read map for start-of-day calculations
   const todayStr = today.toISOString().split('T')[0]
   const todayCheckInsList = checkIns.filter(c => c.date === todayStr)
-  const todayReadMap = {}
-  for (const c of todayCheckInsList) {
-    todayReadMap[c.book_id] = (todayReadMap[c.book_id] || 0) + c.pages_read
-  }
+  const todayReadMap = buildTodayReadMap(todayCheckInsList)
 
   // Build future schedule map (date -> books planned)
   const scheduleMap = buildScheduleMap(books, daysLeft, settings, todayCheckInsList)
@@ -62,49 +63,15 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
     const weekDay = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]
     const label = `${d.getMonth() + 1}月${d.getDate()}日 周${weekDay}`
     const weekend = isWeekend(d)
-    const minutes = weekend ? settings?.weekend_minutes || 150 : settings?.weekday_minutes || 30
+    const minutes = weekend ? settings?.weekend_minutes || 180 : settings?.weekday_minutes || 30
 
-    // Calculate today's target and per-book plan directly (not from schedule simulation)
+    // Calculate today's target using the new time-based model
     let dailyTarget = 0
     let todayBookPlan = []
     if (isToday && daysLeft > 0 && settings) {
-      // Use start-of-day remaining for stable calculation
-      // Include books finished TODAY (status='finished' but have today's check-ins)
-      const allUnfinished = books.filter(b => b.owned && (b.status !== 'finished' || todayReadMap[b.id]))
-      const startOfDayRemaining = allUnfinished.reduce(
-        (sum, b) => sum + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0
-      )
-      const { weekdayPages, weekendPages } = calcDailyPages(
-        startOfDayRemaining, daysLeft, settings.weekday_minutes, settings.weekend_minutes
-      )
-      dailyTarget = weekend ? weekendPages : weekdayPages
-
-      // Calculate per-book plan: split target between zh/en proportionally, then iterate books
-      const zhAll = allUnfinished.filter(b => b.language === 'zh').sort((a, b) => a.sort_order - b.sort_order)
-      const enAll = allUnfinished.filter(b => b.language === 'en').sort((a, b) => a.sort_order - b.sort_order)
-      const zhRem = zhAll.reduce((s, b) => s + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0)
-      const enRem = enAll.reduce((s, b) => s + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0)
-      const totalRem = zhRem + enRem
-      const zhTarget = totalRem > 0 ? Math.round(dailyTarget * zhRem / totalRem) : 0
-      const enTarget = Math.max(0, dailyTarget - zhTarget)
-
-      // Assign pages to books in order until target is filled
-      const assignBooks = (trackBooks, target) => {
-        let remaining = target
-        for (const b of trackBooks) {
-          if (remaining <= 0) break
-          const bookRem = (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0)
-          if (bookRem <= 0) continue
-          const assign = Math.min(remaining, bookRem)
-          todayBookPlan.push({
-            title: b.title, language: b.language, bookId: b.id,
-            pages: assign,
-          })
-          remaining -= assign
-        }
-      }
-      assignBooks(zhAll, zhTarget)
-      assignBooks(enAll, enTarget)
+      const result = calcDailyTarget(books, daysLeft, settings, todayCheckInsList)
+      dailyTarget = result.dailyTarget
+      todayBookPlan = result.bookTargets
     }
 
     return { isPast, isToday, dayCheckIns, planned, label, minutes, weekend, dailyTarget, todayBookPlan }
@@ -250,7 +217,7 @@ function DateDetail({ detail, books, totalPages }) {
               </div>
             </div>
           )}
-          {planned.length === 0 && dayCheckIns.length === 0 && (
+          {todayBookPlan.length === 0 && dayCheckIns.length === 0 && (
             <div className="text-xs text-[var(--color-text-secondary)]">暂无安排</div>
           )}
         </div>
@@ -298,18 +265,13 @@ function DateDetail({ detail, books, totalPages }) {
 }
 
 // Build a map of date -> [{ title, pages, language }] for future days
-// Chinese and English books run in parallel, each day has both
 function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
   if (!daysLeft || !settings) return {}
 
-  const weekdayMin = settings.weekday_minutes
-  const weekendMin = settings.weekend_minutes
+  const wdMin = settings.weekday_minutes || 30
+  const weMin = settings.weekend_minutes || 180
 
-  // Build a map of book_id -> pages read today, to restore start-of-day position
-  const todayReadMap = {}
-  for (const c of todayCheckIns) {
-    todayReadMap[c.book_id] = (todayReadMap[c.book_id] || 0) + c.pages_read
-  }
+  const todayReadMap = buildTodayReadMap(todayCheckIns)
 
   // Include books finished today for start-of-day calculations
   const zhBooks = books
@@ -319,32 +281,35 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
     .filter(b => b.language === 'en' && b.owned && (b.status !== 'finished' || todayReadMap[b.id]))
     .sort((a, b) => a.sort_order - b.sort_order)
 
-  // Use start-of-day remaining (add back today's check-ins)
-  const zhRemaining = zhBooks.reduce((s, b) => s + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0)
-  const enRemaining = enBooks.reduce((s, b) => s + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0)
-  const totalRemaining = zhRemaining + enRemaining
+  // Calculate total minutes needed for each language
+  const zhMinutes = zhBooks.reduce((s, b) => {
+    const rem = startOfDayRemaining(b, todayReadMap)
+    return s + rem * minutesPerPage(b, settings)
+  }, 0)
+  const enMinutes = enBooks.reduce((s, b) => {
+    const rem = startOfDayRemaining(b, todayReadMap)
+    return s + rem * minutesPerPage(b, settings)
+  }, 0)
+  const totalMinutes = zhMinutes + enMinutes
 
-  const { weekdayPages: wdTotal, weekendPages: weTotal } = calcDailyPages(totalRemaining, daysLeft, weekdayMin, weekendMin)
-  if (wdTotal <= 0 && weTotal <= 0) return {}
+  if (totalMinutes <= 0) return {}
 
-  const zhRatio = totalRemaining > 0 ? zhRemaining / totalRemaining : 0
+  const zhRatio = zhMinutes / totalMinutes
 
   const map = {}
   const today = new Date()
   const MERGE_THRESHOLD = 15
 
-  // Simulate day by day with weekday/weekend aware pages
-  const addTrack = (trackBooks, wdPages, wePages) => {
-    if (wdPages <= 0 && wePages <= 0) return
+  // Simulate day by day with per-book reading speed
+  const addTrack = (trackBooks, wdMinTrack, weMinTrack) => {
+    if (wdMinTrack <= 0 && weMinTrack <= 0) return
     const queue = trackBooks
-      .filter(b => {
-        const todayRead = todayReadMap[b.id] || 0
-        return (b.total_pages - b.current_page + todayRead) > 0
-      })
-      .map(b => {
-        const todayRead = todayReadMap[b.id] || 0
-        return { ...b, remaining: b.total_pages - b.current_page + todayRead }
-      })
+      .filter(b => startOfDayRemaining(b, todayReadMap) > 0)
+      .map(b => ({
+        ...b,
+        remaining: startOfDayRemaining(b, todayReadMap),
+        mpp: minutesPerPage(b, settings),
+      }))
 
     let bookIdx = 0
     let day = 0
@@ -353,27 +318,28 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
       const date = new Date(today)
       date.setDate(date.getDate() + day)
       const dateStr = date.toISOString().split('T')[0]
-      const dailyPages = isWeekend(date) ? wePages : wdPages
+      const dailyMinutes = isWeekend(date) ? weMinTrack : wdMinTrack
+      const book = queue[bookIdx]
+      const dailyPages = dailyMinutes > 0 ? Math.floor(dailyMinutes / book.mpp) : 0
 
       if (dailyPages <= 0) { day++; continue }
 
-      const book = queue[bookIdx]
       if (!map[dateStr]) map[dateStr] = []
 
-      // If book has fewer pages left than daily target, just finish it and give rest to next book
       if (book.remaining <= dailyPages || (book.remaining - dailyPages > 0 && book.remaining - dailyPages < MERGE_THRESHOLD)) {
         const actualRead = book.remaining
         map[dateStr].push({ title: book.title, pages: actualRead, language: book.language })
-        const leftover = dailyPages - actualRead
+        const leftoverMinutes = (dailyPages - actualRead) * book.mpp
         book.remaining = 0
         bookIdx++
 
-        // Give leftover pages to next book
-        if (leftover > 0 && bookIdx < queue.length) {
+        if (leftoverMinutes > 0 && bookIdx < queue.length) {
           const nextBook = queue[bookIdx]
-          const nextRead = Math.min(leftover, nextBook.remaining)
-          nextBook.remaining -= nextRead
-          map[dateStr].push({ title: nextBook.title, pages: nextRead, language: nextBook.language })
+          const nextPages = Math.min(Math.floor(leftoverMinutes / nextBook.mpp), nextBook.remaining)
+          if (nextPages > 0) {
+            nextBook.remaining -= nextPages
+            map[dateStr].push({ title: nextBook.title, pages: nextPages, language: nextBook.language })
+          }
           if (nextBook.remaining <= 0) bookIdx++
         }
       } else {
@@ -385,13 +351,8 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
     }
   }
 
-  const zhWd = Math.max(1, Math.round(wdTotal * zhRatio))
-  const enWd = Math.max(0, wdTotal - zhWd)
-  const zhWe = Math.max(1, Math.round(weTotal * zhRatio))
-  const enWe = Math.max(0, weTotal - zhWe)
-
-  addTrack(zhBooks, zhWd, zhWe)
-  addTrack(enBooks, enWd, enWe)
+  addTrack(zhBooks, wdMin * zhRatio, weMin * zhRatio)
+  addTrack(enBooks, wdMin * (1 - zhRatio), weMin * (1 - zhRatio))
 
   return map
 }

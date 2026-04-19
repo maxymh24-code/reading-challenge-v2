@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { isWeekend } from './DailyGoal'
+import { isWeekend } from '../lib/readingCalc'
 
 export default function Stopwatch({ settings }) {
   const todayMinutes = isWeekend(new Date())

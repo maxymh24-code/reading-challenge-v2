@@ -1,74 +1,11 @@
-// Holidays that count as weekend (extra reading time)
-const HOLIDAYS = [
-  '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04',
-]
+import { isWeekend, formatMinutes, calcDailyTarget } from '../lib/readingCalc'
 
-export function isWeekend(date) {
-  const day = date.getDay()
-  if (day === 0 || day === 6) return true
-  const dateStr = date.toISOString().split('T')[0]
-  return HOLIDAYS.includes(dateStr)
-}
-
-// Calculate different daily page targets for weekdays vs weekends
-export function calcDailyPages(remainingPages, daysLeft, weekdayMin, weekendMin) {
-  if (daysLeft <= 0 || remainingPages <= 0) return { weekdayPages: 0, weekendPages: 0 }
-  const today = new Date()
-  let wdCount = 0, weCount = 0
-  for (let i = 0; i < daysLeft; i++) {
-    const d = new Date(today)
-    d.setDate(d.getDate() + i)
-    if (isWeekend(d)) weCount++
-    else wdCount++
-  }
-  const totalUnits = wdCount * weekdayMin + weCount * weekendMin
-  if (totalUnits <= 0) return { weekdayPages: Math.ceil(remainingPages / daysLeft), weekendPages: Math.ceil(remainingPages / daysLeft) }
-  const perMin = remainingPages / totalUnits
-  return {
-    weekdayPages: Math.ceil(perMin * weekdayMin),
-    weekendPages: Math.ceil(perMin * weekendMin),
-  }
-}
-
-export function formatMinutes(min) {
-  if (min < 60) return `${min} 分钟`
-  const h = Math.floor(min / 60)
-  const m = min % 60
-  return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`
-}
+export { isWeekend, formatMinutes }
+// Re-export for any legacy consumers
+export { calcDailyPages } from '../lib/readingCalc'
 
 export default function DailyGoal({ books, todayPages, todayCheckIns = [], daysLeft, settings, onCheckIn }) {
-  const weekdayMin = settings.weekday_minutes
-  const weekendMin = settings.weekend_minutes
-
-  // Use start-of-day remaining: add back today's already-read pages so target stays stable
-  const todayReadMap = {}
-  for (const c of todayCheckIns) {
-    todayReadMap[c.book_id] = (todayReadMap[c.book_id] || 0) + c.pages_read
-  }
-  // Include books finished TODAY (they have todayReadMap entries but status='finished')
-  const remainingPages = books
-    .filter(b => b.owned && (b.status !== 'finished' || todayReadMap[b.id]))
-    .reduce((sum, b) => sum + (b.total_pages - b.current_page) + (todayReadMap[b.id] || 0), 0)
-
-  const today = new Date()
-  const todayIsWeekend = isWeekend(today)
-  const todayMinutes = todayIsWeekend ? weekendMin : weekdayMin
-
-  // Count weekday vs weekend days remaining, then split pages proportionally by reading time
-  let weekdayCount = 0, weekendCount = 0
-  for (let i = 0; i < daysLeft; i++) {
-    const d = new Date(today)
-    d.setDate(d.getDate() + i)
-    if (isWeekend(d)) weekendCount++
-    else weekdayCount++
-  }
-  // Total weighted "time units": weekdays * weekdayMin + weekends * weekendMin
-  const totalTimeUnits = weekdayCount * weekdayMin + weekendCount * weekendMin
-  // Pages per minute of reading time
-  const pagesPerMin = totalTimeUnits > 0 ? remainingPages / totalTimeUnits : 0
-  // Today's target based on today's reading time
-  const dailyTarget = daysLeft > 0 ? Math.ceil(pagesPerMin * todayMinutes) : 0
+  const { dailyTarget, todayMinutes, todayIsWeekend } = calcDailyTarget(books, daysLeft, settings, todayCheckIns)
 
   const pct = dailyTarget > 0 ? Math.min(100, Math.round((todayPages / dailyTarget) * 100)) : 0
   const remaining = Math.max(0, dailyTarget - todayPages)

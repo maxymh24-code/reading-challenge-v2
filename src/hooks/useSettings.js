@@ -4,9 +4,11 @@ import { supabase } from '../lib/supabase'
 export function useSettings() {
   const [settings, setSettings] = useState({
     weekday_minutes: 30,
-    weekend_minutes: 150,
+    weekend_minutes: 180,
     start_date: '2026-04-18',
     end_date: '2026-06-16',
+    zh_speed: 250,
+    en_speed: 150,
   })
   const [loading, setLoading] = useState(true)
 

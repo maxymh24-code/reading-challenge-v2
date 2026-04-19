@@ -1,8 +1,8 @@
-import { isWeekend, formatMinutes, calcDailyPages } from './DailyGoal'
+import { isWeekend, formatMinutes, minutesPerPage } from '../lib/readingCalc'
 
 export default function ReadingSchedule({ books, daysLeft, settings }) {
-  const weekdayMin = settings.weekday_minutes
-  const weekendMin = settings.weekend_minutes
+  const wdMin = settings.weekday_minutes || 30
+  const weMin = settings.weekend_minutes || 180
 
   const unfinishedZh = books
     .filter(b => b.language === 'zh' && b.owned && b.status !== 'finished')
@@ -11,23 +11,18 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
     .filter(b => b.language === 'en' && b.owned && b.status !== 'finished')
     .sort((a, b) => a.sort_order - b.sort_order)
 
-  const zhRemaining = unfinishedZh.reduce((s, b) => s + (b.total_pages - b.current_page), 0)
-  const enRemaining = unfinishedEn.reduce((s, b) => s + (b.total_pages - b.current_page), 0)
-  const totalRemaining = zhRemaining + enRemaining
+  // Calculate total minutes needed for each language
+  const zhMinutes = unfinishedZh.reduce((s, b) => s + (b.total_pages - b.current_page) * minutesPerPage(b, settings), 0)
+  const enMinutes = unfinishedEn.reduce((s, b) => s + (b.total_pages - b.current_page) * minutesPerPage(b, settings), 0)
+  const totalMinutes = zhMinutes + enMinutes
 
-  const { weekdayPages: wdTotal, weekendPages: weTotal } = calcDailyPages(totalRemaining, daysLeft, weekdayMin, weekendMin)
+  if (totalMinutes <= 0) return null
 
-  // Split proportionally between zh and en
-  const zhRatio = totalRemaining > 0 ? zhRemaining / totalRemaining : 0
-  const zhWdDaily = Math.max(1, Math.round(wdTotal * zhRatio))
-  const enWdDaily = Math.max(0, wdTotal - zhWdDaily)
-  const zhWeDaily = Math.max(1, Math.round(weTotal * zhRatio))
-  const enWeDaily = Math.max(0, weTotal - zhWeDaily)
+  // Split reading time between zh and en proportionally
+  const zhRatio = totalMinutes > 0 ? zhMinutes / totalMinutes : 0.5
 
-  const zhSchedule = buildTrack(unfinishedZh, zhWdDaily, zhWeDaily, weekdayMin / 2, weekendMin / 2)
-  const enSchedule = buildTrack(unfinishedEn, enWdDaily, enWeDaily, weekdayMin / 2, weekendMin / 2)
-
-  if (zhSchedule.length === 0 && enSchedule.length === 0) return null
+  const zhSchedule = buildTrack(unfinishedZh, wdMin * zhRatio, weMin * zhRatio, settings)
+  const enSchedule = buildTrack(unfinishedEn, wdMin * (1 - zhRatio), weMin * (1 - zhRatio), settings)
 
   const allEnd = [
     ...zhSchedule.map(s => s.endDate),
@@ -35,13 +30,19 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
   ].sort((a, b) => b - a)
   const lastDate = allEnd[0]
 
+  // Display info
+  const zhWdPages = unfinishedZh.length > 0 ? Math.round(wdMin * zhRatio / minutesPerPage(unfinishedZh[0], settings)) : 0
+  const enWdPages = unfinishedEn.length > 0 ? Math.round(wdMin * (1 - zhRatio) / minutesPerPage(unfinishedEn[0], settings)) : 0
+  const zhWePages = unfinishedZh.length > 0 ? Math.round(weMin * zhRatio / minutesPerPage(unfinishedZh[0], settings)) : 0
+  const enWePages = unfinishedEn.length > 0 ? Math.round(weMin * (1 - zhRatio) / minutesPerPage(unfinishedEn[0], settings)) : 0
+
   return (
     <div className="bg-white rounded-2xl p-6 border border-[var(--color-border)]">
       <div className="flex items-center justify-between mb-1">
         <h3 className="font-semibold text-sm">未来安排</h3>
       </div>
       <div className="text-xs text-[var(--color-text-secondary)] mb-4">
-        工作日 {wdTotal} 页 · 周末 {weTotal} 页 · 工作日 {weekdayMin}分 · 周末 {formatMinutes(weekendMin)}
+        工作日 中{zhWdPages}+英{enWdPages}页 · 周末 中{zhWePages}+英{enWePages}页 · 工作日 {wdMin}分 · 周末 {formatMinutes(weMin)}
       </div>
 
       {/* Two columns: zh + en */}
@@ -113,14 +114,18 @@ function TrackColumn({ label, schedule, colorStart }) {
 
 const MERGE_THRESHOLD = 15 // pages
 
-// Simulate day by day with different pages for weekdays vs weekends
-function buildTrack(books, weekdayPages, weekendPages, weekdayMin, weekendMin) {
-  if ((weekdayPages <= 0 && weekendPages <= 0) || books.length === 0) return []
+// Simulate day by day - each book has its own reading speed
+function buildTrack(books, weekdayMinutes, weekendMinutes, settings) {
+  if ((weekdayMinutes <= 0 && weekendMinutes <= 0) || books.length === 0) return []
 
   const today = new Date()
   const queue = books
     .filter(b => (b.total_pages - b.current_page) > 0)
-    .map(b => ({ ...b, remaining: b.total_pages - b.current_page }))
+    .map(b => ({
+      ...b,
+      remaining: b.total_pages - b.current_page,
+      mpp: minutesPerPage(b, settings),
+    }))
 
   if (queue.length === 0) return []
 
@@ -133,7 +138,9 @@ function buildTrack(books, weekdayPages, weekendPages, weekdayMin, weekendMin) {
     const book = queue[bookIdx]
     const date = new Date(today)
     date.setDate(date.getDate() + day)
-    const dailyPages = isWeekend(date) ? weekendPages : weekdayPages
+    const dailyMinutes = isWeekend(date) ? weekendMinutes : weekdayMinutes
+    // Convert today's available minutes to pages for this specific book
+    const dailyPages = dailyMinutes > 0 ? Math.floor(dailyMinutes / book.mpp) : 0
 
     if (dailyPages <= 0) { day++; continue }
 
@@ -142,9 +149,8 @@ function buildTrack(books, weekdayPages, weekendPages, weekdayMin, weekendMin) {
       startDay = day
     }
 
-    // Check if book finishes today or remaining after reading < threshold
     if (book.remaining <= dailyPages || (book.remaining - dailyPages > 0 && book.remaining - dailyPages < MERGE_THRESHOLD)) {
-      const leftover = dailyPages - book.remaining
+      const leftoverMinutes = (dailyPages - book.remaining) * book.mpp
       book.remaining = 0
 
       const endDate = new Date(today)
@@ -153,26 +159,22 @@ function buildTrack(books, weekdayPages, weekendPages, weekdayMin, weekendMin) {
       sDate.setDate(sDate.getDate() + startDay)
       const days = day - startDay + 1
 
-      let totalMinutes = 0
-      for (let d = startDay; d <= day; d++) {
-        const dd = new Date(today)
-        dd.setDate(dd.getDate() + d)
-        totalMinutes += isWeekend(dd) ? weekendMin : weekdayMin
-      }
-
       schedule.push({
         id: book.id, title: book.title, language: book.language,
         totalPages: book.total_pages, startPage: book.current_page,
-        startDate: sDate, endDate, days, totalMinutes,
+        startDate: sDate, endDate, days,
       })
 
       bookIdx++
 
-      // Give leftover pages to next book
-      if (leftover > 0 && bookIdx < queue.length) {
-        queue[bookIdx]._started = true
+      // Give leftover time to next book
+      if (leftoverMinutes > 0 && bookIdx < queue.length) {
+        const nextBook = queue[bookIdx]
+        nextBook._started = true
         startDay = day
-        queue[bookIdx].remaining -= leftover
+        const leftoverPages = Math.floor(leftoverMinutes / nextBook.mpp)
+        nextBook.remaining -= Math.min(leftoverPages, nextBook.remaining)
+        if (nextBook.remaining <= 0) bookIdx++
       }
 
       day++
