@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { useBooks } from './hooks/useBooks'
 import { useCheckIn } from './hooks/useCheckIn'
+import { useSettings } from './hooks/useSettings'
 import StatsBar from './components/StatsBar'
+import DailyGoal from './components/DailyGoal'
 import BookList from './components/BookList'
 import CheckInModal from './components/CheckInModal'
 import StatsDetail from './components/StatsDetail'
 import ManagePage from './components/ManagePage'
+import QuickCheckIn from './components/QuickCheckIn'
 
 const TABS = [
   { key: 'zh', label: '中文书', emoji: '📚' },
@@ -16,21 +19,24 @@ export default function App() {
   const [tab, setTab] = useState('zh')
   const [page, setPage] = useState('home') // home | stats | manage
   const [checkInBook, setCheckInBook] = useState(null)
+  const [showQuickCheckIn, setShowQuickCheckIn] = useState(false)
 
   const booksHook = useBooks()
   const checkInHook = useCheckIn()
+  const settingsHook = useSettings()
 
   const { enBooks, zhBooks, finishedCount, loading } = booksHook
-  const { streak, calendarData } = checkInHook
+  const { streak, calendarData, todayCheckIns } = checkInHook
+  const todayPages = todayCheckIns.reduce((sum, c) => sum + c.pages_read, 0)
+  const { settings } = settingsHook
 
   const currentBooks = tab === 'zh' ? zhBooks : enBooks
 
-  const startDate = new Date('2026-04-18')
-  const endDate = new Date('2026-06-16')
+  const endDate = new Date(settings.end_date)
   const today = new Date()
   const daysLeft = Math.max(0, Math.ceil((endDate - today) / 86400000))
 
-  if (loading) {
+  if (loading || settingsHook.loading) {
     return (
       <div className="flex items-center justify-center min-h-screen bg-[var(--color-bg)]">
         <div className="text-center animate-bounce-soft">
@@ -46,6 +52,7 @@ export default function App() {
       <StatsDetail
         booksHook={booksHook}
         checkInHook={checkInHook}
+        settingsHook={settingsHook}
         daysLeft={daysLeft}
         onBack={() => setPage('home')}
       />
@@ -71,6 +78,16 @@ export default function App() {
         finishedCount={finishedCount}
         total={40}
         onTap={() => setPage('stats')}
+      />
+
+      {/* Daily goal */}
+      <DailyGoal
+        books={booksHook.books}
+        todayPages={todayPages}
+        todayCheckIns={todayCheckIns}
+        daysLeft={daysLeft}
+        settings={settings}
+        onCheckIn={() => setShowQuickCheckIn(true)}
       />
 
       {/* Book list */}
@@ -119,6 +136,26 @@ export default function App() {
             }
             await booksHook.updateProgress(bookId, newPage)
             setCheckInBook(null)
+          }}
+        />
+      )}
+
+      {/* Quick check-in modal */}
+      {showQuickCheckIn && (
+        <QuickCheckIn
+          zhBooks={zhBooks}
+          enBooks={enBooks}
+          onClose={() => setShowQuickCheckIn(false)}
+          onSubmit={async ({ zh, en }) => {
+            if (zh) {
+              await checkInHook.addCheckIn(zh.bookId, zh.pages)
+              await booksHook.updateProgress(zh.bookId, zh.newPage)
+            }
+            if (en) {
+              await checkInHook.addCheckIn(en.bookId, en.pages)
+              await booksHook.updateProgress(en.bookId, en.newPage)
+            }
+            setShowQuickCheckIn(false)
           }}
         />
       )}
