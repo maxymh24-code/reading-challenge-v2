@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useBooks } from './hooks/useBooks'
 import { useCheckIn } from './hooks/useCheckIn'
 import { useSettings } from './hooks/useSettings'
+import { toDateStr } from './lib/readingCalc'
 import StatsBar from './components/StatsBar'
 import DailyGoal from './components/DailyGoal'
 import BookList from './components/BookList'
@@ -135,6 +136,13 @@ export default function App() {
             const pagesRead = newPage - book.current_page
             if (pagesRead > 0) {
               await checkInHook.addCheckIn(bookId, pagesRead)
+            } else if (pagesRead < 0) {
+              const today = toDateStr(new Date())
+              const todayBook = checkInHook.todayCheckIns.filter(c => c.book_id === bookId)
+              const todayTotal = todayBook.reduce((s, c) => s + c.pages_read, 0)
+              if (todayTotal > 0) {
+                await checkInHook.editDayCheckIn(bookId, today, Math.max(0, todayTotal + pagesRead))
+              }
             }
             await booksHook.updateProgress(bookId, newPage)
             setCheckInBook(null)
@@ -149,13 +157,19 @@ export default function App() {
           enBooks={enBooks}
           onClose={() => setShowQuickCheckIn(false)}
           onSubmit={async ({ zh, en }) => {
-            if (zh) {
-              if (zh.pages > 0) await checkInHook.addCheckIn(zh.bookId, zh.pages)
-              await booksHook.updateProgress(zh.bookId, zh.newPage)
-            }
-            if (en) {
-              if (en.pages > 0) await checkInHook.addCheckIn(en.bookId, en.pages)
-              await booksHook.updateProgress(en.bookId, en.newPage)
+            const today = toDateStr(new Date())
+            for (const item of [zh, en]) {
+              if (!item) continue
+              if (item.pages > 0) {
+                await checkInHook.addCheckIn(item.bookId, item.pages)
+              } else if (item.pages < 0) {
+                const todayBook = checkInHook.todayCheckIns.filter(c => c.book_id === item.bookId)
+                const todayTotal = todayBook.reduce((s, c) => s + c.pages_read, 0)
+                if (todayTotal > 0) {
+                  await checkInHook.editDayCheckIn(item.bookId, today, Math.max(0, todayTotal + item.pages))
+                }
+              }
+              await booksHook.updateProgress(item.bookId, item.newPage)
             }
             setShowQuickCheckIn(false)
           }}
