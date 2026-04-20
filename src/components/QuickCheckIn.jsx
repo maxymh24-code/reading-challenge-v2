@@ -169,12 +169,12 @@ function BookInput({ label, color, book, pages, setPages, max }) {
         {[10, 20, 30, 50].map(n => (
           <button
             key={n}
-            onClick={() => setPages(p => Math.min(max, p + n))}
+            onClick={() => setPages(pages === n ? 0 : Math.min(max, n))}
             className={`flex-1 py-2 rounded-xl text-sm font-medium transition-all ${
-              pages === n ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600 active:bg-gray-200'
+              pages === n ? 'bg-gray-800 text-white scale-105' : 'bg-gray-100 text-gray-600 active:bg-gray-200'
             }`}
           >
-            +{n}
+            {n}页
           </button>
         ))}
       </div>

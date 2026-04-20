@@ -103,7 +103,7 @@ export default function DailyGoal({ books, todayPages, todayCheckIns = [], daysL
               打卡
             </button>
           )}
-          {!completed && !exceeded && onEndDay && (
+          {onEndDay && (
             <button
               onClick={onEndDay}
               className="py-2.5 px-4 rounded-xl bg-white/10 backdrop-blur text-white/80 text-sm font-medium active:bg-white/20 transition-colors"
