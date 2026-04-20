@@ -10,7 +10,7 @@ export default function CheckInModal({ book, onClose, onCheckIn }) {
   const pct = Math.round((page / book.total_pages) * 100)
 
   const handleSubmit = async () => {
-    if (page <= book.current_page && !willFinish) return
+    if (page === book.current_page) return
     setSubmitting(true)
     await onCheckIn(book.id, Math.min(page, book.total_pages))
     setSubmitting(false)
@@ -55,7 +55,7 @@ export default function CheckInModal({ book, onClose, onCheckIn }) {
               <label className="block text-sm font-medium mb-2">读到第几页？</label>
               <div className="flex items-center gap-3">
                 <button
-                  onClick={() => setPage(p => Math.max(book.current_page, p - 1))}
+                  onClick={() => setPage(p => Math.max(0, p - 1))}
                   className="w-10 h-10 rounded-xl bg-gray-100 text-lg font-bold active:bg-gray-200 transition-colors"
                 >
                   -
@@ -68,7 +68,7 @@ export default function CheckInModal({ book, onClose, onCheckIn }) {
                     setPage(Math.min(book.total_pages, Math.max(0, v)))
                   }}
                   className="flex-1 text-center text-2xl font-bold py-2 rounded-xl border-2 border-[var(--color-candy-purple)] focus:outline-none focus:border-[var(--color-candy-blue)] transition-colors"
-                  min={book.current_page}
+                  min="0"
                   max={book.total_pages}
                 />
                 <button
@@ -81,10 +81,15 @@ export default function CheckInModal({ book, onClose, onCheckIn }) {
             </div>
 
             {/* Pages read info */}
-            {pagesRead > 0 && (
+            {pagesRead !== 0 && (
               <div className="text-center mb-4">
-                <span className="inline-block px-3 py-1 rounded-full bg-[var(--color-candy-green)]/10 text-[var(--color-candy-green)] text-sm font-medium">
-                  +{pagesRead} 页 {willFinish ? '🎉 读完啦！' : ''}
+                <span className={`inline-block px-3 py-1 rounded-full text-sm font-medium ${
+                  pagesRead > 0
+                    ? 'bg-[var(--color-candy-green)]/10 text-[var(--color-candy-green)]'
+                    : 'bg-orange-100 text-orange-500'
+                }`}>
+                  {pagesRead > 0 ? `+${pagesRead} 页` : `回退 ${-pagesRead} 页`}
+                  {willFinish ? ' 🎉 读完啦！' : ''}
                 </span>
               </div>
             )}
@@ -115,10 +120,14 @@ export default function CheckInModal({ book, onClose, onCheckIn }) {
           {!isFinished && (
             <button
               onClick={handleSubmit}
-              disabled={pagesRead <= 0 || submitting}
-              className="flex-1 py-3 rounded-xl bg-gradient-to-r from-[var(--color-candy-purple)] to-[var(--color-candy-blue)] text-white font-medium disabled:opacity-40 active:opacity-80 transition-opacity"
+              disabled={pagesRead === 0 || submitting}
+              className={`flex-1 py-3 rounded-xl text-white font-medium disabled:opacity-40 active:opacity-80 transition-opacity ${
+                pagesRead < 0
+                  ? 'bg-gradient-to-r from-orange-400 to-orange-500'
+                  : 'bg-gradient-to-r from-[var(--color-candy-purple)] to-[var(--color-candy-blue)]'
+              }`}
             >
-              {submitting ? '保存中...' : '打卡'}
+              {submitting ? '保存中...' : pagesRead < 0 ? '修正进度' : '打卡'}
             </button>
           )}
         </div>
