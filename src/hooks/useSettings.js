@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
+import { toDateStr } from '../lib/readingCalc'
 
 export function useSettings() {
   const [settings, setSettings] = useState({
@@ -9,6 +10,8 @@ export function useSettings() {
     end_date: '2026-06-16',
     zh_speed: 250,
     en_speed: 150,
+    en_time_ratio: 0,
+    ended_date: null,
   })
   const [loading, setLoading] = useState(true)
 
@@ -42,5 +45,13 @@ export function useSettings() {
     }
   }
 
-  return { settings, loading, updateSettings }
+  const endDay = async () => {
+    await updateSettings({ ended_date: toDateStr(new Date()) })
+  }
+
+  const resumeDay = async () => {
+    await updateSettings({ ended_date: null })
+  }
+
+  return { settings, loading, updateSettings, endDay, resumeDay }
 }

@@ -91,6 +91,8 @@ export default function StatsDetail({ booksHook, checkInHook, settingsHook, days
             books={booksHook.books}
             daysLeft={daysLeft}
             settings={settings}
+            onEditCheckIn={checkInHook.editDayCheckIn}
+            onUpdateProgress={booksHook.updateProgress}
           />
         </div>
 

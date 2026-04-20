@@ -1,4 +1,4 @@
-import { isWeekend, formatMinutes, minutesPerPage } from '../lib/readingCalc'
+import { isWeekend, formatMinutes, minutesPerPage, getEnRatio, MIN_SCHEDULE_PAGES_ZH, isTodayEnded } from '../lib/readingCalc'
 
 export default function ReadingSchedule({ books, daysLeft, settings }) {
   const wdMin = settings.weekday_minutes || 30
@@ -6,6 +6,7 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
 
   const unfinishedZh = books
     .filter(b => b.language === 'zh' && b.owned && b.status !== 'finished')
+    .filter(b => (b.total_pages - b.current_page) >= MIN_SCHEDULE_PAGES_ZH)
     .sort((a, b) => a.sort_order - b.sort_order)
   const unfinishedEn = books
     .filter(b => b.language === 'en' && b.owned && b.status !== 'finished')
@@ -18,11 +19,20 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
 
   if (totalMinutes <= 0) return null
 
-  // Split reading time between zh and en proportionally
-  const zhRatio = totalMinutes > 0 ? zhMinutes / totalMinutes : 0.5
+  // Use configurable ratio
+  const enRatio = getEnRatio(settings, enMinutes, zhMinutes)
+  const zhRatio = 1 - enRatio
+  const hasCustomRatio = settings.en_time_ratio != null && settings.en_time_ratio > 0
 
-  const zhSchedule = buildTrack(unfinishedZh, wdMin * zhRatio, weMin * zhRatio, settings)
-  const enSchedule = buildTrack(unfinishedEn, wdMin * (1 - zhRatio), weMin * (1 - zhRatio), settings)
+  // When custom ratio: weekday = English only, weekend = use ratio
+  const zhWd = hasCustomRatio ? 0 : wdMin * zhRatio
+  const zhWe = weMin * zhRatio
+  const enWd = hasCustomRatio ? wdMin : wdMin * enRatio
+  const enWe = weMin * enRatio
+
+  const todayEnded = isTodayEnded(settings)
+  const zhSchedule = buildTrack(unfinishedZh, zhWd, zhWe, settings, todayEnded)
+  const enSchedule = buildTrack(unfinishedEn, enWd, enWe, settings, todayEnded)
 
   const allEnd = [
     ...zhSchedule.map(s => s.endDate),
@@ -30,11 +40,11 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
   ].sort((a, b) => b - a)
   const lastDate = allEnd[0]
 
-  // Display info
-  const zhWdPages = unfinishedZh.length > 0 ? Math.round(wdMin * zhRatio / minutesPerPage(unfinishedZh[0], settings)) : 0
-  const enWdPages = unfinishedEn.length > 0 ? Math.round(wdMin * (1 - zhRatio) / minutesPerPage(unfinishedEn[0], settings)) : 0
-  const zhWePages = unfinishedZh.length > 0 ? Math.round(weMin * zhRatio / minutesPerPage(unfinishedZh[0], settings)) : 0
-  const enWePages = unfinishedEn.length > 0 ? Math.round(weMin * (1 - zhRatio) / minutesPerPage(unfinishedEn[0], settings)) : 0
+  // Display info - use actual track minutes
+  const zhWdPages = unfinishedZh.length > 0 && zhWd > 0 ? Math.round(zhWd / minutesPerPage(unfinishedZh[0], settings)) : 0
+  const enWdPages = unfinishedEn.length > 0 && enWd > 0 ? Math.round(enWd / minutesPerPage(unfinishedEn[0], settings)) : 0
+  const zhWePages = unfinishedZh.length > 0 && zhWe > 0 ? Math.round(zhWe / minutesPerPage(unfinishedZh[0], settings)) : 0
+  const enWePages = unfinishedEn.length > 0 && enWe > 0 ? Math.round(enWe / minutesPerPage(unfinishedEn[0], settings)) : 0
 
   return (
     <div className="bg-white rounded-2xl p-6 border border-[var(--color-border)]">
@@ -42,14 +52,23 @@ export default function ReadingSchedule({ books, daysLeft, settings }) {
         <h3 className="font-semibold text-sm">未来安排</h3>
       </div>
       <div className="text-xs text-[var(--color-text-secondary)] mb-4">
-        工作日 中{zhWdPages}+英{enWdPages}页 · 周末 中{zhWePages}+英{enWePages}页 · 工作日 {wdMin}分 · 周末 {formatMinutes(weMin)}
+        {hasCustomRatio
+          ? zhWePages > 0
+            ? `工作日 英${enWdPages}页(${wdMin}分) · 周末 英${enWePages}+中${zhWePages}页(${formatMinutes(weMin)})`
+            : `每天 英文${enWdPages}页(${wdMin}分) · 周末 英文${enWePages}页(${formatMinutes(weMin)})`
+          : `工作日 中${zhWdPages}+英${enWdPages}页 · 周末 中${zhWePages}+英${enWePages}页`
+        }
       </div>
 
-      {/* Two columns: zh + en */}
-      <div className="grid grid-cols-2 gap-4">
-        <TrackColumn label="中文" schedule={zhSchedule} colorStart={0} />
+      {/* Layout: single column if pure English, two columns otherwise */}
+      {zhSchedule.length > 0 ? (
+        <div className="grid grid-cols-2 gap-4">
+          <TrackColumn label="中文" schedule={zhSchedule} colorStart={0} />
+          <TrackColumn label="英文" schedule={enSchedule} colorStart={4} />
+        </div>
+      ) : (
         <TrackColumn label="英文" schedule={enSchedule} colorStart={4} />
-      </div>
+      )}
 
       {lastDate && (
         <div className="mt-4 pt-3 border-t border-[var(--color-border)] text-center">
@@ -113,9 +132,10 @@ function TrackColumn({ label, schedule, colorStart }) {
 }
 
 const MERGE_THRESHOLD = 15 // pages
+const SPILL_THRESHOLD = 10 // minutes: don't start next book if less than this remains
 
 // Simulate day by day - each book has its own reading speed
-function buildTrack(books, weekdayMinutes, weekendMinutes, settings) {
+function buildTrack(books, weekdayMinutes, weekendMinutes, settings, todayEnded = false) {
   if ((weekdayMinutes <= 0 && weekendMinutes <= 0) || books.length === 0) return []
 
   const today = new Date()
@@ -131,8 +151,8 @@ function buildTrack(books, weekdayMinutes, weekendMinutes, settings) {
 
   const schedule = []
   let bookIdx = 0
-  let day = 0
-  let startDay = 0
+  let day = todayEnded ? 1 : 0 // Skip today if ended
+  let startDay = day
 
   while (bookIdx < queue.length && day < 300) {
     const book = queue[bookIdx]
@@ -167,8 +187,8 @@ function buildTrack(books, weekdayMinutes, weekendMinutes, settings) {
 
       bookIdx++
 
-      // Give leftover time to next book
-      if (leftoverMinutes > 0 && bookIdx < queue.length) {
+      // Give leftover time to next book (only if enough time remains)
+      if (leftoverMinutes >= SPILL_THRESHOLD && bookIdx < queue.length) {
         const nextBook = queue[bookIdx]
         nextBook._started = true
         startDay = day

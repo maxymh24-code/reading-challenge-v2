@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
 import { initialBooks } from '../data/initialBooks'
+import { toDateStr } from '../lib/readingCalc'
 
 export function useBooks() {
   const [books, setBooks] = useState([])
@@ -82,7 +83,7 @@ export function useBooks() {
     await updateBook(id, {
       current_page: Math.min(currentPage, book.total_pages),
       status: finished ? 'finished' : currentPage > 0 ? 'reading' : 'not_started',
-      finished_date: finished ? new Date().toISOString().split('T')[0] : null,
+      finished_date: finished ? toDateStr(new Date()) : null,
     })
   }
 

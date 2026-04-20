@@ -1,6 +1,19 @@
 // Reading calculation engine
 // All reading speed/target calculations centralized here
 
+// Timezone-safe date string (YYYY-MM-DD in local time)
+export function toDateStr(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+// Check if today has been "ended" by user
+export function isTodayEnded(settings) {
+  return settings?.ended_date === toDateStr(new Date())
+}
+
 // Holidays that count as weekend (extra reading time)
 const HOLIDAYS = [
   '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04',
@@ -9,7 +22,7 @@ const HOLIDAYS = [
 export function isWeekend(date) {
   const day = date.getDay()
   if (day === 0 || day === 6) return true
-  const dateStr = date.toISOString().split('T')[0]
+  const dateStr = toDateStr(date)
   return HOLIDAYS.includes(dateStr)
 }
 
@@ -20,9 +33,12 @@ export function formatMinutes(min) {
   return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`
 }
 
-// Difficulty factor: easy books read faster, hard books slower
-const DIFFICULTY_FACTOR = { 1: 0.7, 2: 1.0, 3: 1.5 }
+// Difficulty factor: currently all set to 1 (speed determined by words_per_page + reading speed only)
+const DIFFICULTY_FACTOR = { 1: 1.0, 2: 1.0, 3: 1.0 }
 const DEFAULT_WORDS_PER_PAGE = { zh: 250, en: 200 }
+
+// Chinese books with fewer than this many pages remaining are not scheduled
+export const MIN_SCHEDULE_PAGES_ZH = 10
 
 // Calculate minutes needed to read one page of a specific book
 export function minutesPerPage(book, settings) {
@@ -72,6 +88,20 @@ export function countDayTypes(daysLeft) {
   return { weekdayCount, weekendCount }
 }
 
+// Get the effective English time ratio
+// If en_time_ratio is set (> 0), use it; otherwise auto-proportional based on remaining time
+export function getEnRatio(settings, enMinutes, zhMinutes) {
+  const total = enMinutes + zhMinutes
+  if (settings.en_time_ratio != null && settings.en_time_ratio > 0) {
+    // If one language has no remaining books, give all time to the other
+    if (enMinutes <= 0) return 0
+    if (zhMinutes <= 0) return 1
+    return settings.en_time_ratio
+  }
+  // Auto: proportional to remaining time
+  return total > 0 ? enMinutes / total : 0.5
+}
+
 // Core: calculate daily target using time-based model
 // Returns { dailyTarget, bookTargets, totalMinutesNeeded, totalAvailableMinutes }
 export function calcDailyTarget(books, daysLeft, settings, todayCheckIns = []) {
@@ -86,8 +116,16 @@ export function calcDailyTarget(books, daysLeft, settings, todayCheckIns = []) {
     const mpp = minutesPerPage(b, settings)
     return { book: b, remaining, mpp, totalMinutes: remaining * mpp }
   }).filter(bi => bi.remaining > 0)
+    // Skip Chinese books with very few pages remaining
+    .filter(bi => bi.book.language !== 'zh' || bi.remaining >= MIN_SCHEDULE_PAGES_ZH)
 
   const totalMinutesNeeded = bookInfos.reduce((s, bi) => s + bi.totalMinutes, 0)
+
+  // Group by language
+  const enInfos = bookInfos.filter(bi => bi.book.language === 'en')
+  const zhInfos = bookInfos.filter(bi => bi.book.language === 'zh')
+  const enMinutes = enInfos.reduce((s, bi) => s + bi.totalMinutes, 0)
+  const zhMinutes = zhInfos.reduce((s, bi) => s + bi.totalMinutes, 0)
 
   // Available time
   const { weekdayCount, weekendCount } = countDayTypes(daysLeft)
@@ -100,15 +138,36 @@ export function calcDailyTarget(books, daysLeft, settings, todayCheckIns = []) {
   const todayIsWeekend = isWeekend(today)
   const todayMinutes = todayIsWeekend ? weMin : wdMin
 
-  // Split today's time among books proportionally to their remaining time
+  // Split today's time by language ratio
+  const enRatio = getEnRatio(settings, enMinutes, zhMinutes)
+  const hasCustomRatio = settings.en_time_ratio != null && settings.en_time_ratio > 0
+
+  // When custom ratio is set: weekday = English only, weekend = use ratio
+  let enTodayMinutes, zhTodayMinutes
+  if (hasCustomRatio && !todayIsWeekend) {
+    enTodayMinutes = todayMinutes
+    zhTodayMinutes = 0
+  } else {
+    enTodayMinutes = todayMinutes * enRatio
+    zhTodayMinutes = todayMinutes * (1 - enRatio)
+  }
+
+  // Sequential allocation: read current book in order, spill to next if finished
   const bookTargets = []
   let dailyTarget = 0
 
-  if (totalMinutesNeeded > 0) {
-    for (const bi of bookInfos) {
-      const share = bi.totalMinutes / totalMinutesNeeded
-      const bookMinutesToday = todayMinutes * share
-      const pages = Math.min(Math.ceil(bookMinutesToday / bi.mpp), bi.remaining)
+  const SPILL_THRESHOLD = 10 // minutes: don't start next book if less than this remains
+
+  const allocateSequential = (infos, availableMinutes) => {
+    if (availableMinutes <= 0 || infos.length === 0) return
+    const sorted = [...infos].sort((a, b) => a.book.sort_order - b.book.sort_order)
+    let remaining = availableMinutes
+
+    for (const bi of sorted) {
+      if (remaining <= 0) break
+      const pages = Math.min(Math.ceil(remaining / bi.mpp), bi.remaining)
+      const minutesUsed = pages * bi.mpp
+      remaining -= minutesUsed
       bookTargets.push({
         bookId: bi.book.id,
         title: bi.book.title,
@@ -117,8 +176,13 @@ export function calcDailyTarget(books, daysLeft, settings, todayCheckIns = []) {
         minutesPerPage: bi.mpp,
       })
       dailyTarget += pages
+      // Only spill to next book if this one finishes today AND enough time remains
+      if (pages < bi.remaining || remaining < SPILL_THRESHOLD) break
     }
   }
+
+  allocateSequential(enInfos, enTodayMinutes)
+  allocateSequential(zhInfos, zhTodayMinutes)
 
   return {
     dailyTarget,
@@ -127,6 +191,7 @@ export function calcDailyTarget(books, daysLeft, settings, todayCheckIns = []) {
     totalAvailableMinutes,
     todayMinutes,
     todayIsWeekend,
+    enRatio,
   }
 }
 

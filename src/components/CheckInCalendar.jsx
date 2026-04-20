@@ -1,43 +1,78 @@
 import { useState } from 'react'
 import {
-  isWeekend, formatMinutes, minutesPerPage,
+  isWeekend, formatMinutes, minutesPerPage, toDateStr,
   buildTodayReadMap, getStartOfDayBooks, startOfDayRemaining,
-  calcDailyTarget,
+  calcDailyTarget, getEnRatio, MIN_SCHEDULE_PAGES_ZH, isTodayEnded,
 } from '../lib/readingCalc'
 
-export default function CheckInCalendar({ data, checkIns = [], books = [], daysLeft, settings }) {
+export default function CheckInCalendar({ data, checkIns = [], books = [], daysLeft, settings, onEditCheckIn, onUpdateProgress }) {
   const [selectedDate, setSelectedDate] = useState(null)
-
   const today = new Date()
+  // Current month view - default to today's month
+  const [viewYear, setViewYear] = useState(today.getFullYear())
+  const [viewMonth, setViewMonth] = useState(today.getMonth())
+
   const startDate = new Date('2026-04-18')
 
   // Build today's read map for start-of-day calculations
-  const todayStr = today.toISOString().split('T')[0]
+  const todayStr = toDateStr(today)
   const todayCheckInsList = checkIns.filter(c => c.date === todayStr)
   const todayReadMap = buildTodayReadMap(todayCheckInsList)
 
   // Build future schedule map (date -> books planned)
-  const scheduleMap = buildScheduleMap(books, daysLeft, settings, todayCheckInsList)
+  const todayEnded = isTodayEnded(settings)
+  const scheduleMap = buildScheduleMap(books, daysLeft, settings, todayCheckInsList, todayEnded)
 
-  // Generate weeks
-  const weeks = []
-  const current = new Date(startDate)
-  current.setDate(current.getDate() - ((current.getDay() + 6) % 7))
+  // Determine month range: from start month to last scheduled date or end_date
+  const scheduleDates = Object.keys(scheduleMap).sort()
+  const lastScheduled = scheduleDates.length > 0 ? new Date(scheduleDates[scheduleDates.length - 1]) : null
+  const endDate = settings?.end_date ? new Date(settings.end_date) : null
+  const calendarEnd = new Date(Math.max(
+    lastScheduled ? lastScheduled.getTime() : 0,
+    endDate ? endDate.getTime() : 0,
+    today.getTime(),
+  ))
 
-  for (let w = 0; w < 9; w++) {
-    const week = []
-    for (let d = 0; d < 7; d++) {
-      const dateStr = current.toISOString().split('T')[0]
-      const pages = data[dateStr] || 0
-      week.push({
-        date: dateStr,
-        pages,
-        isToday: dateStr === today.toISOString().split('T')[0],
-        isFuture: current > today,
-      })
-      current.setDate(current.getDate() + 1)
+  // Generate months from start to end
+  const months = []
+  const current = new Date(startDate.getFullYear(), startDate.getMonth(), 1)
+  const endMonth = new Date(calendarEnd.getFullYear(), calendarEnd.getMonth(), 1)
+
+  while (current <= endMonth) {
+    const year = current.getFullYear()
+    const month = current.getMonth()
+    const firstDay = new Date(year, month, 1)
+    const daysInMonth = new Date(year, month + 1, 0).getDate()
+
+    // Monday-based week offset (0=Mon, 6=Sun)
+    const startOffset = (firstDay.getDay() + 6) % 7
+
+    const days = []
+    // Empty cells before first day
+    for (let i = 0; i < startOffset; i++) {
+      days.push(null)
     }
-    weeks.push(week)
+    // Actual days
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = new Date(year, month, d)
+      const dateStr = toDateStr(date)
+      const pages = data[dateStr] || 0
+      days.push({
+        date: dateStr,
+        day: d,
+        pages,
+        isToday: dateStr === todayStr,
+        isFuture: date > today,
+        hasSchedule: !!scheduleMap[dateStr],
+      })
+    }
+
+    months.push({
+      label: `${year === today.getFullYear() ? '' : year + '年'}${month + 1}月`,
+      days,
+    })
+
+    current.setMonth(current.getMonth() + 1)
   }
 
   const getHeatLevel = (pages) => {
@@ -53,19 +88,16 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
   // Get detail for selected date
   const getDateDetail = (dateStr) => {
     const d = new Date(dateStr)
-    const todayStr = today.toISOString().split('T')[0]
     const isToday = dateStr === todayStr
     const isPast = dateStr < todayStr
     const dayCheckIns = checkIns.filter(c => c.date === dateStr)
     const planned = scheduleMap[dateStr] || []
 
-    // Format date display
     const weekDay = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]
     const label = `${d.getMonth() + 1}月${d.getDate()}日 周${weekDay}`
     const weekend = isWeekend(d)
     const minutes = weekend ? settings?.weekend_minutes || 180 : settings?.weekday_minutes || 30
 
-    // Calculate today's target using the new time-based model
     let dailyTarget = 0
     let todayBookPlan = []
     if (isToday && daysLeft > 0 && settings) {
@@ -74,47 +106,120 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
       todayBookPlan = result.bookTargets
     }
 
-    return { isPast, isToday, dayCheckIns, planned, label, minutes, weekend, dailyTarget, todayBookPlan }
+    return { isPast, isToday, dayCheckIns, planned, label, minutes, weekend, dailyTarget, todayBookPlan, date: dateStr }
   }
+
+  // Find the current month data
+  const currentMonthData = months.find(m => {
+    const mIdx = months.indexOf(m)
+    const mDate = new Date(startDate.getFullYear(), startDate.getMonth() + mIdx, 1)
+    return mDate.getFullYear() === viewYear && mDate.getMonth() === viewMonth
+  })
+
+  // Build current view month days if not in the pre-built range
+  const viewDays = (() => {
+    if (currentMonthData) return currentMonthData.days
+    const firstDay = new Date(viewYear, viewMonth, 1)
+    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate()
+    const startOffset = (firstDay.getDay() + 6) % 7
+    const days = []
+    for (let i = 0; i < startOffset; i++) days.push(null)
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = new Date(viewYear, viewMonth, d)
+      const dateStr = toDateStr(date)
+      const pages = data[dateStr] || 0
+      days.push({
+        date: dateStr, day: d, pages,
+        isToday: dateStr === todayStr,
+        isFuture: date > today,
+        hasSchedule: !!scheduleMap[dateStr],
+      })
+    }
+    return days
+  })()
+
+  const viewLabel = `${viewYear === today.getFullYear() ? '' : viewYear + '年'}${viewMonth + 1}月`
+
+  const goPrev = () => {
+    if (viewMonth === 0) { setViewYear(viewYear - 1); setViewMonth(11) }
+    else setViewMonth(viewMonth - 1)
+    setSelectedDate(null)
+  }
+  const goNext = () => {
+    if (viewMonth === 11) { setViewYear(viewYear + 1); setViewMonth(0) }
+    else setViewMonth(viewMonth + 1)
+    setSelectedDate(null)
+  }
+  const goToday = () => {
+    setViewYear(today.getFullYear())
+    setViewMonth(today.getMonth())
+    setSelectedDate(null)
+  }
+
+  const isCurrentMonth = viewYear === today.getFullYear() && viewMonth === today.getMonth()
 
   return (
     <div>
+      {/* Month navigation */}
+      <div className="flex items-center justify-between mb-2">
+        <button
+          onClick={goPrev}
+          className="w-8 h-8 rounded-full flex items-center justify-center bg-gray-100 active:bg-gray-200 transition-colors"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-[var(--color-text-secondary)]">
+            <path fillRule="evenodd" d="M12.79 5.23a.75.75 0 01-.02 1.06L8.832 10l3.938 3.71a.75.75 0 11-1.04 1.08l-4.5-4.25a.75.75 0 010-1.08l4.5-4.25a.75.75 0 011.06.02z" clipRule="evenodd" />
+          </svg>
+        </button>
+        <button
+          onClick={goToday}
+          className={`text-sm font-bold px-3 py-1 rounded-lg transition-colors ${
+            isCurrentMonth ? 'text-[var(--color-candy-purple)]' : 'text-[var(--color-text-primary)] active:bg-gray-100'
+          }`}
+        >
+          {viewLabel}
+        </button>
+        <button
+          onClick={goNext}
+          className="w-8 h-8 rounded-full flex items-center justify-center bg-gray-100 active:bg-gray-200 transition-colors"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4 text-[var(--color-text-secondary)]">
+            <path fillRule="evenodd" d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z" clipRule="evenodd" />
+          </svg>
+        </button>
+      </div>
+
       {/* Day labels */}
-      <div className="flex gap-1 mb-1">
-        <div className="w-6" />
+      <div className="grid grid-cols-7 gap-0.5 mb-1">
         {dayLabels.map(d => (
-          <div key={d} className="flex-1 text-center text-[10px] text-[var(--color-text-secondary)]">
+          <div key={d} className="text-center text-[10px] text-[var(--color-text-secondary)]">
             {d}
           </div>
         ))}
       </div>
 
-      {/* Grid */}
-      <div className="space-y-1">
-        {weeks.map((week, wi) => (
-          <div key={wi} className="flex gap-1">
-            <div className="w-6 text-[10px] text-[var(--color-text-secondary)] flex items-center justify-end pr-1">
-              {wi + 1}
-            </div>
-            {week.map((day, di) => {
-              const dayNum = new Date(day.date).getDate()
-              return (
-                <button
-                  key={di}
-                  onClick={() => setSelectedDate(selectedDate === day.date ? null : day.date)}
-                  className={`flex-1 aspect-square rounded-sm transition-all flex items-center justify-center text-[10px] font-medium ${
-                    day.isFuture
-                      ? 'bg-gray-50 text-gray-400 active:bg-gray-100'
-                      : `heat-${getHeatLevel(day.pages)} ${day.pages > 0 ? 'text-white' : 'text-gray-400'} active:opacity-70`
-                  } ${day.isToday ? 'ring-2 ring-[var(--color-candy-purple)] ring-offset-1' : ''
-                  } ${selectedDate === day.date ? 'ring-2 ring-[var(--color-candy-orange)] ring-offset-1' : ''}`}
-                >
-                  {dayNum}
-                </button>
-              )
-            })}
-          </div>
-        ))}
+      {/* Month grid */}
+      <div className="grid grid-cols-7 gap-0.5">
+        {viewDays.map((day, di) => {
+          if (!day) {
+            return <div key={di} className="aspect-square" />
+          }
+          return (
+            <button
+              key={di}
+              onClick={() => setSelectedDate(selectedDate === day.date ? null : day.date)}
+              className={`aspect-square rounded-sm transition-all flex items-center justify-center text-[10px] font-medium ${
+                day.isFuture
+                  ? day.hasSchedule
+                    ? 'bg-blue-50 text-blue-400 active:bg-blue-100'
+                    : 'bg-gray-50 text-gray-400 active:bg-gray-100'
+                  : `heat-${getHeatLevel(day.pages)} ${day.pages > 0 ? 'text-white' : 'text-gray-400'} active:opacity-70`
+              } ${day.isToday ? 'ring-2 ring-[var(--color-candy-purple)] ring-offset-1' : ''
+              } ${selectedDate === day.date ? 'ring-2 ring-[var(--color-candy-orange)] ring-offset-1' : ''}`}
+            >
+              {day.day}
+            </button>
+          )
+        })}
       </div>
 
       {/* Legend */}
@@ -124,6 +229,9 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
           <div key={level} className={`w-3 h-3 rounded-sm heat-${level}`} />
         ))}
         <span className="text-[10px] text-[var(--color-text-secondary)]">多</span>
+        <div className="w-2" />
+        <div className="w-3 h-3 rounded-sm bg-blue-50 border border-blue-200" />
+        <span className="text-[10px] text-[var(--color-text-secondary)]">有计划</span>
       </div>
 
       {/* Selected date detail */}
@@ -132,15 +240,31 @@ export default function CheckInCalendar({ data, checkIns = [], books = [], daysL
           detail={getDateDetail(selectedDate)}
           books={books}
           totalPages={data[selectedDate] || 0}
+          onEditCheckIn={onEditCheckIn}
+          onUpdateProgress={onUpdateProgress}
         />
       )}
     </div>
   )
 }
 
-function DateDetail({ detail, books, totalPages }) {
-  const { isPast, isToday, dayCheckIns, planned, label, minutes, weekend, dailyTarget, todayBookPlan } = detail
+// Merge check-ins by book: [{bookId, title, language, pages}]
+function mergeCheckIns(dayCheckIns, books) {
+  const map = {}
+  for (const c of dayCheckIns) {
+    if (!map[c.book_id]) {
+      const book = books.find(b => b.id === c.book_id)
+      map[c.book_id] = { bookId: c.book_id, title: book?.title || '未知书籍', language: book?.language, pages: 0 }
+    }
+    map[c.book_id].pages += c.pages_read
+  }
+  return Object.values(map)
+}
+
+function DateDetail({ detail, books, totalPages, onEditCheckIn, onUpdateProgress }) {
+  const { isPast, isToday, dayCheckIns, planned, label, minutes, weekend, dailyTarget, todayBookPlan, date } = detail
   const todayRemaining = Math.max(0, dailyTarget - totalPages)
+  const merged = mergeCheckIns(dayCheckIns, books)
 
   return (
     <div className="mt-3 p-3 rounded-xl bg-gray-50 animate-slide-up">
@@ -151,10 +275,8 @@ function DateDetail({ detail, books, totalPages }) {
         </span>
       </div>
 
-      {/* Today: show plan, progress, and check-ins */}
       {isToday ? (
         <div className="space-y-2">
-          {/* Today's progress summary */}
           {dailyTarget > 0 && (
             <div>
               <div className="flex items-center justify-between text-xs mb-1">
@@ -171,79 +293,68 @@ function DateDetail({ detail, books, totalPages }) {
               </div>
             </div>
           )}
-          {/* Today's plan with per-book progress */}
           {todayBookPlan.length > 0 && (
             <div>
               <div className="text-[10px] text-[var(--color-text-secondary)] font-semibold mb-1">今日计划</div>
               <div className="space-y-1.5">
                 {todayBookPlan.map((p, i) => {
-                  const bookCheckIns = dayCheckIns.filter(c => c.book_id === p.bookId)
-                  const readToday = bookCheckIns.reduce((s, c) => s + c.pages_read, 0)
+                  const readToday = merged.find(m => m.bookId === p.bookId)?.pages || 0
                   const remaining = Math.max(0, p.pages - readToday)
                   const done = readToday >= p.pages
 
                   return (
-                    <div key={i}>
-                      <div className="flex items-center gap-2 text-xs">
-                        <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          p.language === 'zh' ? 'bg-pink-400' : 'bg-blue-400'
-                        }`} />
-                        <span className="flex-1 truncate">{p.title}</span>
-                        <span className={done ? 'font-medium text-emerald-500' : 'text-[var(--color-text-secondary)]'}>
-                          {done ? `✓ ${readToday}页` : `${readToday}/${p.pages}页 差${remaining}页`}
-                        </span>
-                      </div>
+                    <div key={i} className="flex items-center gap-2 text-xs">
+                      <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        p.language === 'zh' ? 'bg-pink-400' : 'bg-blue-400'
+                      }`} />
+                      <span className="flex-1 truncate">{p.title}</span>
+                      <span className={done ? 'font-medium text-emerald-500' : 'text-[var(--color-text-secondary)]'}>
+                        {done ? `✓ ${readToday}页` : `${readToday}/${p.pages}页 差${remaining}页`}
+                      </span>
                     </div>
                   )
                 })}
               </div>
             </div>
           )}
-          {/* Today's check-ins */}
-          {dayCheckIns.length > 0 && (
-            <div>
-              <div className="text-[10px] text-[var(--color-text-secondary)] font-semibold mb-1">已完成</div>
-              <div className="space-y-1">
-                {dayCheckIns.map((c, i) => {
-                  const book = books.find(b => b.id === c.book_id)
-                  return (
+          {/* Show check-ins for books NOT in plan */}
+          {(() => {
+            const planBookIds = new Set(todayBookPlan.map(p => p.bookId))
+            const extraMerged = merged.filter(m => !planBookIds.has(m.bookId))
+            if (extraMerged.length === 0) return null
+            return (
+              <div>
+                <div className="text-[10px] text-[var(--color-text-secondary)] font-semibold mb-1">额外阅读</div>
+                <div className="space-y-1">
+                  {extraMerged.map((m, i) => (
                     <div key={i} className="flex items-center gap-2 text-xs">
                       <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="flex-1 truncate">{book?.title || '未知书籍'}</span>
-                      <span className="font-medium text-emerald-600">+{c.pages_read} 页</span>
+                      <span className="flex-1 truncate">{m.title}</span>
+                      <span className="font-medium text-emerald-600">+{m.pages} 页</span>
                     </div>
-                  )
-                })}
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )
+          })()}
           {todayBookPlan.length === 0 && dayCheckIns.length === 0 && (
             <div className="text-xs text-[var(--color-text-secondary)]">暂无安排</div>
           )}
         </div>
       ) : isPast ? (
-        // Past: show actual check-ins
-        dayCheckIns.length > 0 ? (
-          <div className="space-y-1.5">
-            {dayCheckIns.map((c, i) => {
-              const book = books.find(b => b.id === c.book_id)
-              return (
-                <div key={i} className="flex items-center gap-2 text-xs">
-                  <div className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                  <span className="flex-1 truncate">{book?.title || '未知书籍'}</span>
-                  <span className="font-medium text-emerald-600">+{c.pages_read} 页</span>
-                </div>
-              )
-            })}
-            <div className="text-xs text-[var(--color-text-secondary)] pt-1 border-t border-gray-200">
-              合计 {totalPages} 页
-            </div>
-          </div>
+        merged.length > 0 ? (
+          <PastDateEditor
+            merged={merged}
+            date={date}
+            totalPages={totalPages}
+            books={books}
+            onEditCheckIn={onEditCheckIn}
+            onUpdateProgress={onUpdateProgress}
+          />
         ) : (
           <div className="text-xs text-[var(--color-text-secondary)]">当天无打卡记录</div>
         )
       ) : (
-        // Future: show planned books
         planned.length > 0 ? (
           <div className="space-y-1.5">
             {planned.map((p, i) => (
@@ -264,8 +375,112 @@ function DateDetail({ detail, books, totalPages }) {
   )
 }
 
+function PastDateEditor({ merged, date, totalPages, books, onEditCheckIn, onUpdateProgress }) {
+  const [editingBookId, setEditingBookId] = useState(null)
+  const [editPages, setEditPages] = useState(0)
+  const [saving, setSaving] = useState(false)
+
+  const handleEdit = (m) => {
+    setEditingBookId(m.bookId)
+    setEditPages(m.pages)
+  }
+
+  const handleSave = async () => {
+    if (!onEditCheckIn || !onUpdateProgress) return
+    setSaving(true)
+    const diff = await onEditCheckIn(editingBookId, date, editPages)
+    if (diff !== 0) {
+      const book = books.find(b => b.id === editingBookId)
+      if (book) {
+        await onUpdateProgress(editingBookId, Math.max(0, book.current_page + diff))
+      }
+    }
+    setEditingBookId(null)
+    setSaving(false)
+  }
+
+  const handleDelete = async (m) => {
+    if (!onEditCheckIn || !onUpdateProgress) return
+    setSaving(true)
+    const diff = await onEditCheckIn(m.bookId, date, 0)
+    if (diff !== 0) {
+      const book = books.find(b => b.id === m.bookId)
+      if (book) {
+        await onUpdateProgress(m.bookId, Math.max(0, book.current_page + diff))
+      }
+    }
+    setSaving(false)
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {merged.map((m, i) => (
+        <div key={i}>
+          {editingBookId === m.bookId ? (
+            <div className="flex items-center gap-2 text-xs">
+              <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                m.language === 'zh' ? 'bg-pink-400' : 'bg-blue-400'
+              }`} />
+              <span className="flex-1 truncate text-[11px]">{m.title}</span>
+              <input
+                type="number"
+                value={editPages}
+                onChange={e => setEditPages(Math.max(0, parseInt(e.target.value) || 0))}
+                className="w-14 px-1.5 py-0.5 rounded bg-white border border-gray-300 text-xs text-center"
+                autoFocus
+              />
+              <span className="text-[var(--color-text-secondary)]">页</span>
+              <button
+                onClick={handleSave}
+                disabled={saving}
+                className="text-emerald-500 font-bold"
+              >
+                {saving ? '...' : '✓'}
+              </button>
+              <button
+                onClick={() => setEditingBookId(null)}
+                className="text-gray-400"
+              >
+                ✕
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs group">
+              <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                m.language === 'zh' ? 'bg-pink-400' : 'bg-blue-400'
+              }`} />
+              <span className="flex-1 truncate">{m.title}</span>
+              <span className="font-medium text-emerald-600">+{m.pages} 页</span>
+              <button
+                onClick={() => handleEdit(m)}
+                className="text-gray-300 active:text-gray-600 ml-1"
+                title="编辑"
+              >
+                ✎
+              </button>
+              <button
+                onClick={() => handleDelete(m)}
+                disabled={saving}
+                className="text-gray-300 active:text-red-500"
+                title="删除"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+        </div>
+      ))}
+      {merged.length > 1 && (
+        <div className="text-xs text-[var(--color-text-secondary)] pt-1 border-t border-gray-200">
+          合计 {totalPages} 页
+        </div>
+      )}
+    </div>
+  )
+}
+
 // Build a map of date -> [{ title, pages, language }] for future days
-function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
+function buildScheduleMap(books, daysLeft, settings, todayCheckIns = [], todayEnded = false) {
   if (!daysLeft || !settings) return {}
 
   const wdMin = settings.weekday_minutes || 30
@@ -273,15 +488,14 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
 
   const todayReadMap = buildTodayReadMap(todayCheckIns)
 
-  // Include books finished today for start-of-day calculations
   const zhBooks = books
     .filter(b => b.language === 'zh' && b.owned && (b.status !== 'finished' || todayReadMap[b.id]))
+    .filter(b => startOfDayRemaining(b, todayReadMap) >= MIN_SCHEDULE_PAGES_ZH)
     .sort((a, b) => a.sort_order - b.sort_order)
   const enBooks = books
     .filter(b => b.language === 'en' && b.owned && (b.status !== 'finished' || todayReadMap[b.id]))
     .sort((a, b) => a.sort_order - b.sort_order)
 
-  // Calculate total minutes needed for each language
   const zhMinutes = zhBooks.reduce((s, b) => {
     const rem = startOfDayRemaining(b, todayReadMap)
     return s + rem * minutesPerPage(b, settings)
@@ -294,13 +508,15 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
 
   if (totalMinutes <= 0) return {}
 
-  const zhRatio = zhMinutes / totalMinutes
+  const enRatio = getEnRatio(settings, enMinutes, zhMinutes)
+  const zhRatio = 1 - enRatio
+  const hasCustomRatio = settings.en_time_ratio != null && settings.en_time_ratio > 0
 
   const map = {}
   const today = new Date()
   const MERGE_THRESHOLD = 15
+  const SPILL_THRESHOLD = 10 // minutes: don't start next book if less than this remains
 
-  // Simulate day by day with per-book reading speed
   const addTrack = (trackBooks, wdMinTrack, weMinTrack) => {
     if (wdMinTrack <= 0 && weMinTrack <= 0) return
     const queue = trackBooks
@@ -312,12 +528,12 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
       }))
 
     let bookIdx = 0
-    let day = 0
+    let day = todayEnded ? 1 : 0 // Skip today if ended
 
-    while (bookIdx < queue.length && day < 300) {
+    while (bookIdx < queue.length && day < 500) {
       const date = new Date(today)
       date.setDate(date.getDate() + day)
-      const dateStr = date.toISOString().split('T')[0]
+      const dateStr = toDateStr(date)
       const dailyMinutes = isWeekend(date) ? weMinTrack : wdMinTrack
       const book = queue[bookIdx]
       const dailyPages = dailyMinutes > 0 ? Math.floor(dailyMinutes / book.mpp) : 0
@@ -333,7 +549,7 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
         book.remaining = 0
         bookIdx++
 
-        if (leftoverMinutes > 0 && bookIdx < queue.length) {
+        if (leftoverMinutes >= SPILL_THRESHOLD && bookIdx < queue.length) {
           const nextBook = queue[bookIdx]
           const nextPages = Math.min(Math.floor(leftoverMinutes / nextBook.mpp), nextBook.remaining)
           if (nextPages > 0) {
@@ -351,8 +567,14 @@ function buildScheduleMap(books, daysLeft, settings, todayCheckIns = []) {
     }
   }
 
-  addTrack(zhBooks, wdMin * zhRatio, weMin * zhRatio)
-  addTrack(enBooks, wdMin * (1 - zhRatio), weMin * (1 - zhRatio))
+  // When custom ratio: weekday = English only, weekend = use ratio
+  const zhWd = hasCustomRatio ? 0 : wdMin * zhRatio
+  const zhWe = weMin * zhRatio
+  const enWd = hasCustomRatio ? wdMin : wdMin * enRatio
+  const enWe = weMin * enRatio
+
+  addTrack(zhBooks, zhWd, zhWe)
+  addTrack(enBooks, enWd, enWe)
 
   return map
 }

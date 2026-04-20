@@ -8,19 +8,31 @@ export default function QuickCheckIn({ zhBooks, enBooks, onSubmit, onClose }) {
   const [enPages, setEnPages] = useState(0)
   const [minutes, setMinutes] = useState(0)
   const [submitting, setSubmitting] = useState(false)
+  const [hint, setHint] = useState('')
 
   const zhMax = currentZh ? currentZh.total_pages - currentZh.current_page : 0
   const enMax = currentEn ? currentEn.total_pages - currentEn.current_page : 0
   const hasInput = zhPages > 0 || enPages > 0
 
   const handleSubmit = async () => {
-    if (!hasInput) return
+    if (!hasInput) {
+      setHint('请先输入阅读页数')
+      setTimeout(() => setHint(''), 2000)
+      return
+    }
+    setHint('')
     setSubmitting(true)
-    await onSubmit({
-      zh: currentZh && zhPages > 0 ? { bookId: currentZh.id, pages: zhPages, newPage: currentZh.current_page + zhPages } : null,
-      en: currentEn && enPages > 0 ? { bookId: currentEn.id, pages: enPages, newPage: currentEn.current_page + enPages } : null,
-      minutes,
-    })
+    try {
+      await onSubmit({
+        zh: currentZh && zhPages > 0 ? { bookId: currentZh.id, pages: zhPages, newPage: currentZh.current_page + zhPages } : null,
+        en: currentEn && enPages > 0 ? { bookId: currentEn.id, pages: enPages, newPage: currentEn.current_page + enPages } : null,
+        minutes,
+      })
+    } catch (err) {
+      console.error('Check-in failed:', err)
+      setHint('打卡失败，请重试')
+      setTimeout(() => setHint(''), 3000)
+    }
     setSubmitting(false)
   }
 
@@ -102,6 +114,13 @@ export default function QuickCheckIn({ zhBooks, enBooks, onSubmit, onClose }) {
           </div>
         </div>
 
+        {/* Hint */}
+        {hint && (
+          <div className="text-center text-sm text-[var(--color-candy-red)] font-medium mb-3 animate-pop-in">
+            {hint}
+          </div>
+        )}
+
         {/* Action buttons */}
         <div className="flex gap-3">
           <button
@@ -112,8 +131,12 @@ export default function QuickCheckIn({ zhBooks, enBooks, onSubmit, onClose }) {
           </button>
           <button
             onClick={handleSubmit}
-            disabled={!hasInput || submitting}
-            className="flex-1 py-3 rounded-xl bg-gradient-to-r from-[var(--color-candy-orange)] to-[var(--color-candy-red)] text-white font-bold disabled:opacity-40 active:opacity-80 transition-opacity"
+            disabled={submitting}
+            className={`flex-1 py-3 rounded-xl text-white font-bold transition-all active:scale-95 ${
+              hasInput
+                ? 'bg-gradient-to-r from-[var(--color-candy-orange)] to-[var(--color-candy-red)]'
+                : 'bg-gray-300'
+            } ${submitting ? 'opacity-40' : ''}`}
           >
             {submitting ? '保存中...' : '打卡!'}
           </button>
@@ -141,31 +164,38 @@ function BookInput({ label, color, book, pages, setPages, max }) {
         <div className="h-full rounded-full transition-all duration-300" style={{ width: `${pct}%`, background: color }} />
       </div>
 
+      {/* Quick page buttons */}
+      <div className="flex gap-2 mb-2">
+        {[10, 20, 30, 50].map(n => (
+          <button
+            key={n}
+            onClick={() => setPages(p => Math.min(max, p + n))}
+            className={`flex-1 py-2 rounded-xl text-sm font-medium transition-all ${
+              pages === n ? 'bg-gray-800 text-white' : 'bg-gray-100 text-gray-600 active:bg-gray-200'
+            }`}
+          >
+            +{n}
+          </button>
+        ))}
+      </div>
       {/* Page input */}
       <div className="flex items-center gap-2">
         <button
-          onClick={() => setPages(p => Math.max(0, p - 1))}
-          className="w-8 h-8 rounded-lg bg-gray-100 text-sm font-bold active:bg-gray-200 transition-colors"
+          onClick={() => setPages(p => Math.max(0, p - 5))}
+          className="w-10 h-10 rounded-xl bg-gray-100 text-lg font-bold active:bg-gray-200 transition-colors"
         >-</button>
         <input
           type="number"
           value={pages}
           onChange={e => setPages(Math.min(max, Math.max(0, parseInt(e.target.value) || 0)))}
-          className="w-16 text-center text-lg font-bold py-1 rounded-lg border-2 focus:outline-none transition-colors"
+          className="flex-1 text-center text-xl font-bold py-2 rounded-xl border-2 focus:outline-none transition-colors"
           style={{ borderColor: pages > 0 ? color : '#e5e7eb' }}
         />
-        <span className="text-xs text-[var(--color-text-secondary)]">页</span>
-        <div className="flex-1 flex gap-1 justify-end">
-          {[5, 10, 20].map(n => (
-            <button
-              key={n}
-              onClick={() => setPages(p => Math.min(max, p + n))}
-              className="px-2 py-1 rounded-md bg-gray-50 text-[10px] font-medium text-[var(--color-text-secondary)] active:bg-gray-100"
-            >
-              +{n}
-            </button>
-          ))}
-        </div>
+        <span className="text-sm text-[var(--color-text-secondary)]">页</span>
+        <button
+          onClick={() => setPages(p => Math.min(max, p + 5))}
+          className="w-10 h-10 rounded-xl bg-gray-100 text-lg font-bold active:bg-gray-200 transition-colors"
+        >+</button>
       </div>
 
       {pages > 0 && willFinish && (

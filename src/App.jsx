@@ -16,7 +16,7 @@ const TABS = [
 ]
 
 export default function App() {
-  const [tab, setTab] = useState('zh')
+  const [tab, setTab] = useState('en')
   const [page, setPage] = useState('home') // home | stats | manage
   const [checkInBook, setCheckInBook] = useState(null)
   const [showQuickCheckIn, setShowQuickCheckIn] = useState(false)
@@ -88,6 +88,8 @@ export default function App() {
         daysLeft={daysLeft}
         settings={settings}
         onCheckIn={() => setShowQuickCheckIn(true)}
+        onEndDay={settingsHook.endDay}
+        onResumeDay={settingsHook.resumeDay}
       />
 
       {/* Book list */}

@@ -5,22 +5,33 @@ export default function SettingsPanel({ settings, onSave, onClose }) {
   const [weekend, setWeekend] = useState(settings.weekend_minutes)
   const [zhSpeed, setZhSpeed] = useState(settings.zh_speed || 250)
   const [enSpeed, setEnSpeed] = useState(settings.en_speed || 150)
+  // Chinese weekend minutes: derived from en_time_ratio
+  const initZhWeekend = settings.en_time_ratio > 0 && settings.en_time_ratio < 1
+    ? Math.round(settings.weekend_minutes * (1 - settings.en_time_ratio))
+    : 0
+  const [zhWeekendMin, setZhWeekendMin] = useState(initZhWeekend)
   const [saving, setSaving] = useState(false)
 
   const handleSave = async () => {
     setSaving(true)
+    // Convert zhWeekendMin to en_time_ratio (0 = pure English)
+    const enRatio = zhWeekendMin > 0 ? Math.round((1 - zhWeekendMin / weekend) * 100) / 100 : 1.0
     await onSave({
       weekday_minutes: weekday,
       weekend_minutes: weekend,
       zh_speed: zhSpeed,
       en_speed: enSpeed,
+      en_time_ratio: enRatio,
     })
     setSaving(false)
   }
 
   // Calculate reference pages/30min for a "standard" book
-  const zhPagesRef = Math.round(30 / ((250 / zhSpeed) * 1.0))  // medium difficulty, 250 chars/page
+  const zhPagesRef = Math.round(30 / ((250 / zhSpeed) * 1.0))
   const enPagesRef = Math.round(30 / ((200 / enSpeed) * 1.0))
+
+  // Actual time allocation display
+  const enWeekendMin = zhWeekendMin > 0 ? weekend - zhWeekendMin : weekend
 
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center modal-overlay" onClick={onClose}>
@@ -59,7 +70,12 @@ export default function SettingsPanel({ settings, onSave, onClose }) {
               max={300}
               step={10}
               value={weekend}
-              onChange={e => setWeekend(parseInt(e.target.value))}
+              onChange={e => {
+                const v = parseInt(e.target.value)
+                setWeekend(v)
+                // Keep zhWeekendMin within bounds
+                if (zhWeekendMin > v) setZhWeekendMin(Math.min(zhWeekendMin, v))
+              }}
               className="flex-1 accent-[var(--color-candy-blue)]"
             />
             <div className="w-20 text-center py-1.5 rounded-xl bg-blue-50 text-[var(--color-candy-blue)] font-bold text-sm">
@@ -87,6 +103,61 @@ export default function SettingsPanel({ settings, onSave, onClose }) {
                 className={`flex-1 py-2 rounded-xl text-xs font-medium transition-colors ${
                   weekday === p.wd && weekend === p.we
                     ? 'bg-[var(--color-candy-purple)] text-white'
+                    : 'bg-gray-50 text-[var(--color-text-secondary)] active:bg-gray-100'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Language time allocation */}
+        <div className="mb-5">
+          <label className="block text-sm font-medium mb-2">周末中文阅读时间</label>
+          <div className="flex items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={Math.min(180, weekend)}
+              step={10}
+              value={zhWeekendMin}
+              onChange={e => setZhWeekendMin(parseInt(e.target.value))}
+              className="flex-1 accent-pink-400"
+            />
+            <div className="w-20 text-center py-1.5 rounded-xl bg-pink-50 text-pink-500 font-bold text-sm">
+              {zhWeekendMin > 0 ? `${zhWeekendMin} 分钟` : '纯英文'}
+            </div>
+          </div>
+          {/* Time allocation summary */}
+          {zhWeekendMin > 0 && (
+            <div className="mt-2 p-2.5 rounded-xl bg-gray-50 text-[10px] text-[var(--color-text-secondary)] space-y-0.5">
+              <div className="flex justify-between">
+                <span>工作日</span>
+                <span className="text-blue-500 font-medium">英文 {weekday}分钟</span>
+              </div>
+              <div className="flex justify-between">
+                <span>周末</span>
+                <span>
+                  <span className="text-blue-500 font-medium">英文 {enWeekendMin}分</span>
+                  {' + '}
+                  <span className="text-pink-500 font-medium">中文 {zhWeekendMin}分</span>
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="flex gap-2 mt-2">
+            {[
+              { label: '纯英文', v: 0 },
+              { label: '中文30分', v: 30 },
+              { label: '中文1h', v: 60 },
+            ].map(p => (
+              <button
+                key={p.label}
+                onClick={() => setZhWeekendMin(p.v)}
+                className={`flex-1 py-1.5 rounded-xl text-xs font-medium transition-colors ${
+                  zhWeekendMin === p.v
+                    ? 'bg-pink-500 text-white'
                     : 'bg-gray-50 text-[var(--color-text-secondary)] active:bg-gray-100'
                 }`}
               >
