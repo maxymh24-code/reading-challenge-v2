@@ -150,11 +150,11 @@ export default function App() {
           onClose={() => setShowQuickCheckIn(false)}
           onSubmit={async ({ zh, en }) => {
             if (zh) {
-              await checkInHook.addCheckIn(zh.bookId, zh.pages)
+              if (zh.pages > 0) await checkInHook.addCheckIn(zh.bookId, zh.pages)
               await booksHook.updateProgress(zh.bookId, zh.newPage)
             }
             if (en) {
-              await checkInHook.addCheckIn(en.bookId, en.pages)
+              if (en.pages > 0) await checkInHook.addCheckIn(en.bookId, en.pages)
               await booksHook.updateProgress(en.bookId, en.newPage)
             }
             setShowQuickCheckIn(false)

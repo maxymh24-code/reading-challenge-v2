@@ -12,7 +12,7 @@ export default function QuickCheckIn({ zhBooks, enBooks, onSubmit, onClose }) {
 
   const zhMax = currentZh ? currentZh.total_pages - currentZh.current_page : 0
   const enMax = currentEn ? currentEn.total_pages - currentEn.current_page : 0
-  const hasInput = zhPages > 0 || enPages > 0
+  const hasInput = zhPages !== 0 || enPages !== 0
 
   const handleSubmit = async () => {
     if (!hasInput) {
@@ -147,8 +147,10 @@ export default function QuickCheckIn({ zhBooks, enBooks, onSubmit, onClose }) {
 }
 
 function BookInput({ label, color, book, pages, setPages, max }) {
-  const willFinish = book.current_page + pages >= book.total_pages
-  const pct = Math.round(((book.current_page + pages) / book.total_pages) * 100)
+  const resultPage = book.current_page + pages
+  const willFinish = resultPage >= book.total_pages
+  const pct = Math.round((Math.max(0, resultPage) / book.total_pages) * 100)
+  const minPages = -book.current_page // 最多回退到第0页
 
   return (
     <div className="mb-4">
@@ -181,15 +183,18 @@ function BookInput({ label, color, book, pages, setPages, max }) {
       {/* Page input */}
       <div className="flex items-center gap-2">
         <button
-          onClick={() => setPages(p => Math.max(0, p - 5))}
+          onClick={() => setPages(p => Math.max(minPages, p - 5))}
           className="w-10 h-10 rounded-xl bg-gray-100 text-lg font-bold active:bg-gray-200 transition-colors"
         >-</button>
         <input
           type="number"
           value={pages}
-          onChange={e => setPages(Math.min(max, Math.max(0, parseInt(e.target.value) || 0)))}
+          onChange={e => {
+            const v = parseInt(e.target.value) || 0
+            setPages(Math.min(max, Math.max(minPages, v)))
+          }}
           className="flex-1 text-center text-xl font-bold py-2 rounded-xl border-2 focus:outline-none transition-colors"
-          style={{ borderColor: pages > 0 ? color : '#e5e7eb' }}
+          style={{ borderColor: pages > 0 ? color : pages < 0 ? '#f97316' : '#e5e7eb' }}
         />
         <span className="text-sm text-[var(--color-text-secondary)]">页</span>
         <button
@@ -198,8 +203,18 @@ function BookInput({ label, color, book, pages, setPages, max }) {
         >+</button>
       </div>
 
-      {pages > 0 && willFinish && (
-        <div className="text-xs text-emerald-500 font-medium mt-1 text-center">读完啦! 🎉</div>
+      {/* Result hint */}
+      {pages !== 0 && (
+        <div className={`text-xs font-medium mt-1 text-center ${
+          pages < 0 ? 'text-orange-500' : willFinish ? 'text-emerald-500' : 'text-[var(--color-text-secondary)]'
+        }`}>
+          {pages < 0
+            ? `修正到第 ${resultPage} 页`
+            : willFinish
+              ? '读完啦! 🎉'
+              : `将读到第 ${resultPage} 页`
+          }
+        </div>
       )}
     </div>
   )
